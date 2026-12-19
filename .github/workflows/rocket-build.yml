@@ -83,7 +83,7 @@ jobs:
           fi
 
       - name: Assemble debug and release (arm64-v8a)
-        run: ./gradlew :app:assembleV8Debug :app:assembleV8Release --parallel --build-cache --console=plain
+        run: ./gradlew :app:assetsDownloadDebug :app:assetsDownloadRelease :app:assembleV8Debug :app:assembleV8Release --parallel --build-cache --console=plain
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
