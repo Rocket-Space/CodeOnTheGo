@@ -1,0 +1,105 @@
+name: Rocket build
+
+on:
+  push:
+    branches: [ stage ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  IDE_SIGNING_ALIAS: ${{ secrets.IDE_SIGNING_ALIAS }}
+  IDE_SIGNING_AUTH_PASS: ${{ secrets.IDE_SIGNING_AUTH_PASS }}
+  IDE_SIGNING_AUTH_USER: ${{ secrets.IDE_SIGNING_AUTH_USER }}
+  IDE_SIGNING_KEY_PASS: ${{ secrets.IDE_SIGNING_KEY_PASS }}
+  IDE_SIGNING_STORE_PASS: ${{ secrets.IDE_SIGNING_STORE_PASS }}
+  IDE_SIGNING_URL: ${{ secrets.IDE_SIGNING_URL }}
+  IDE_SIGNING_KEY_BIN: ${{ secrets.IDE_SIGNING_KEY_BIN }}
+
+jobs:
+  build:
+    name: Build APKs (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Assemble debug and release (arm64-v8a)
+        run: ./gradlew :app:assembleV8Debug :app:assembleV8Release --parallel --build-cache --console=plain
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks-arm64-v8a
+          path: app/build/outputs/apk/**/*.apk
+          retention-days: 7
+
+  publish:
+    name: Publish public release
+    needs: [ build ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: apks-arm64-v8a
+          path: apks
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="rocket-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          files=$(find apks -name '*.apk' | sort)
+          if [ -z "$files" ]; then
+            echo "::error::No APKs were built"
+            exit 1
+          fi
+          gh release create "$tag" $files \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Rocket build $tag" \
+            --notes "APKs arm64-v8a (debug y release) de ${GITHUB_SHA}." \
+            --target "$GITHUB_SHA"
+
+  prune:
+    name: Keep only the two most recent runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete older runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ids=$(gh api "repos/$REPO/actions/workflows/rocket-build.yml/runs?per_page=100" \
+            --jq '.workflow_runs | sort_by(.created_at) | reverse | .[2:] | .[] | select(.status == "completed") | .id')
+          for id in $ids; do
+            if gh api -X DELETE "repos/$REPO/actions/runs/$id" > /dev/null 2>&1; then
+              echo "Deleted run $id"
+            else
+              echo "::warning::Could not delete run $id"
+            fi
+          done
